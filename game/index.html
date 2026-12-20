@@ -1,0 +1,1071 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Island Courier — Monsoon Route</title>
+<style>
+  html, body {
+    margin: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #071923;
+    font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    color: #f4fbff;
+  }
+  #wrap { position: fixed; inset: 0; }
+  canvas { display: block; width: 100%; height: 100%; }
+  #fallback {
+    position: fixed; inset: auto 18px 18px 18px; padding: 12px 14px;
+    border: 1px solid rgba(255,255,255,.25); border-radius: 14px;
+    background: rgba(3,18,28,.72); backdrop-filter: blur(10px);
+    font-size: 14px; line-height: 1.45; display: none;
+  }
+</style>
+</head>
+<body>
+<div id="wrap"><canvas id="game" aria-label="Island Courier flight game"></canvas></div>
+<div id="fallback">Island Courier needs JavaScript and a desktop browser. Keyboard and mouse controls are shown on the start screen.</div>
+<noscript><style>#fallback{display:block}</style></noscript>
+<script>
+"use strict";
+
+/*
+  Island Courier — Monsoon Route
+  An original, offline, single-file arcade flight game.
+  Deliver medicine through twelve glowing route rings across a volcanic
+  archipelago, manage speed and altitude in gusting crosswinds, then land
+  on the harbour runway before the storm closes in.
+*/
+
+const canvas = document.getElementById("game");
+const ctx = canvas.getContext("2d", { alpha: false });
+const TAU = Math.PI * 2;
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+const lerp = (a, b, t) => a + (b - a) * t;
+const smooth = t => t * t * (3 - 2 * t);
+const wrapAngle = a => ((a + Math.PI) % TAU + TAU) % TAU - Math.PI;
+const deg = r => ((r * 180 / Math.PI) % 360 + 360) % 360;
+const pad3 = n => String(Math.round(n)).padStart(3, "0");
+
+let W = 1280, H = 720, DPR = 1;
+function resize() {
+  DPR = clamp(window.devicePixelRatio || 1, 1, 2);
+  W = Math.max(900, window.innerWidth || 1280);
+  H = Math.max(560, window.innerHeight || 720);
+  canvas.width = Math.round(W * DPR);
+  canvas.height = Math.round(H * DPR);
+  canvas.style.width = W + "px";
+  canvas.style.height = H + "px";
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+}
+window.addEventListener("resize", resize);
+resize();
+
+const params = new URLSearchParams(location.search);
+const shot = clamp(parseInt(params.get("shot") || "0", 10) || 0, 0, 4);
+
+const ROUTE = [
+  { name: "Lantern Harbour", x: 0,     y: 0,     alt: 420,  ring: 62, note: "Climb out over the fishing fleet" },
+  { name: "Jade Terraces",   x: 620,   y: -520,  alt: 760,  ring: 58, note: "Thread the green amphitheatre" },
+  { name: "Cinder Cone",     x: 1450,  y: -980,  alt: 1120, ring: 55, note: "Ride the warm lift, mind the ash" },
+  { name: "Pearl Shoals",    x: 2350,  y: -760,  alt: 680,  ring: 60, note: "Low over turquoise water" },
+  { name: "Rain Gate",       x: 3180,  y: -1250, alt: 980,  ring: 52, note: "First monsoon band" },
+  { name: "Orchid Cliffs",   x: 4050,  y: -900,  alt: 1240, ring: 54, note: "Sea eagles nest below the rim" },
+  { name: "Salt Pan Turn",   x: 4920,  y: -1420, alt: 820,  ring: 57, note: "White flats, hard crosswind" },
+  { name: "Lantern Reef",    x: 5780,  y: -1050, alt: 640,  ring: 59, note: "Follow the channel markers" },
+  { name: "Storm Stair",     x: 6650,  y: -1680, alt: 1380, ring: 50, note: "Climb between two rain curtains" },
+  { name: "Amber Atoll",     x: 7550,  y: -1320, alt: 900,  ring: 56, note: "Golden light, short final" },
+  { name: "Clinic Cove",     x: 8420,  y: -1760, alt: 720,  ring: 58, note: "Medicine drop window" },
+  { name: "Harbour Final",   x: 9300,  y: -1500, alt: 460,  ring: 64, note: "Line up for the runway" }
+];
+
+const ISLANDS = [
+  { x: -350, y: 260, r: 760, h: 150, hue: 154, name: "Home Port" },
+  { x: 650, y: -620, r: 820, h: 330, hue: 142, name: "Jade Terraces" },
+  { x: 1500, y: -1120, r: 760, h: 620, hue: 24, name: "Cinder Cone" },
+  { x: 2380, y: -700, r: 690, h: 190, hue: 168, name: "Pearl Shoals" },
+  { x: 3220, y: -1360, r: 820, h: 410, hue: 190, name: "Rain Gate" },
+  { x: 4100, y: -980, r: 780, h: 520, hue: 132, name: "Orchid Cliffs" },
+  { x: 4960, y: -1500, r: 860, h: 250, hue: 44, name: "Salt Pans" },
+  { x: 5820, y: -1120, r: 720, h: 210, hue: 176, name: "Lantern Reef" },
+  { x: 6700, y: -1780, r: 840, h: 560, hue: 210, name: "Storm Stair" },
+  { x: 7580, y: -1400, r: 760, h: 300, hue: 36, name: "Amber Atoll" },
+  { x: 8460, y: -1840, r: 720, h: 360, hue: 150, name: "Clinic Cove" },
+  { x: 9380, y: -1420, r: 900, h: 230, hue: 158, name: "Harbour Field" }
+];
+
+const state = {
+  mode: "menu",          // menu | flying | paused | landed | crashed
+  camera: "chase",       // chase | cockpit
+  time: 0,
+  missionTime: 0,
+  x: -720, y: 430, alt: 390,
+  heading: -0.34,
+  pitch: 0.03,
+  roll: 0,
+  speed: 118,            // knots, displayed
+  throttle: 0.62,
+  vertical: 0,
+  target: 0,
+  score: 0,
+  cargo: 100,
+  fuel: 100,
+  wind: 9,
+  gust: 0,
+  message: "Press Enter or click Launch",
+  messageUntil: 0,
+  flash: 0,
+  shake: 0,
+  lastRingAt: -99,
+  landings: 0,
+  sound: false,
+  mouseX: 0.5,
+  mouseY: 0.5,
+  mouseSteer: false
+};
+
+const keys = new Set();
+let audio = null, engineOsc = null, engineGain = null;
+
+function resetMission() {
+  state.mode = "flying";
+  state.missionTime = 0;
+  state.x = -720; state.y = 430; state.alt = 390;
+  state.heading = -0.34; state.pitch = 0.03; state.roll = 0;
+  state.speed = 118; state.throttle = 0.62; state.vertical = 0;
+  state.target = 0; state.score = 0; state.cargo = 100; state.fuel = 100;
+  state.message = "Gate 1 — Lantern Harbour";
+  state.messageUntil = state.time + 4;
+  state.flash = 0; state.shake = 0; state.lastRingAt = -99;
+}
+
+function setShot(n) {
+  resetMission();
+  const setups = [
+    null,
+    { target: 1, camera: "chase",   x: -250, y: 180,   alt: 650,  heading: -0.68, pitch: 0.03, roll: -0.16, speed: 132, throttle: 0.68, score: 1250, cargo: 98, fuel: 91 },
+    { target: 4, camera: "cockpit", x: 2250, y: -650,  alt: 900,  heading: -0.57, pitch: 0.01, roll: 0.11,  speed: 146, throttle: 0.74, score: 5120, cargo: 94, fuel: 76 },
+    { target: 8, camera: "chase",   x: 5650, y: -1020, alt: 1220, heading: -0.58, pitch: 0.04, roll: 0.24,  speed: 154, throttle: 0.82, score: 9840, cargo: 89, fuel: 58 },
+    { target: 11, camera: "cockpit", x: 7950, y: -1750, alt: 330, heading: 0.18,  pitch: -0.06, roll: -0.05, speed: 104, throttle: 0.46, score: 14320, cargo: 92, fuel: 39 }
+  ];
+  Object.assign(state, setups[n]);
+  state.mode = "flying";
+  state.missionTime = 95 + n * 73;
+  state.message = n === 4 ? "Harbour Final — runway ahead" : ROUTE[state.target].name + " — " + ROUTE[state.target].note;
+  state.messageUntil = 1e9;
+}
+
+function terrainHeight(x, y) {
+  let h = 0;
+  for (const isl of ISLANDS) {
+    const dx = x - isl.x, dy = y - isl.y;
+    const d = Math.sqrt(dx * dx + dy * dy) / isl.r;
+    if (d < 1.25) {
+      const dome = Math.pow(Math.max(0, 1 - d * d), 1.35);
+      const ridges = 0.72 + 0.28 * Math.sin(Math.atan2(dy, dx) * 5 + isl.x * 0.01);
+      h = Math.max(h, isl.h * dome * ridges);
+    }
+  }
+  return h;
+}
+
+function targetPoint() { return ROUTE[Math.min(state.target, ROUTE.length - 1)]; }
+function distanceToTarget() {
+  const t = targetPoint();
+  return Math.hypot(t.x - state.x, t.y - state.y, (t.alt - state.alt) * 0.72);
+}
+function bearingTo(x, y) { return Math.atan2(y - state.y, x - state.x); }
+
+function project(x, y, alt) {
+  // Camera-space projection: forward is the aircraft heading.
+  const dx = x - state.x, dy = y - state.y;
+  const fwd = dx * Math.cos(state.heading) + dy * Math.sin(state.heading);
+  const side = -dx * Math.sin(state.heading) + dy * Math.cos(state.heading);
+  const dz = alt - state.alt;
+  const depth = Math.max(24, fwd);
+  const focal = H * 1.18;
+  const horizon = H * (0.43 + state.pitch * 0.55);
+  return {
+    x: W / 2 + (side / depth) * focal,
+    y: horizon - (dz / depth) * focal,
+    scale: focal / depth,
+    fwd, side, dz, depth,
+    visible: fwd > 18 && fwd < 6200
+  };
+}
+
+function seeded(n) {
+  const x = Math.sin(n * 127.1 + 311.7) * 43758.5453;
+  return x - Math.floor(x);
+}
+
+function roundedRect(x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+function drawSky() {
+  const storm = clamp((state.target - 3) / 8, 0, 1);
+  const g = ctx.createLinearGradient(0, 0, 0, H);
+  g.addColorStop(0, storm > 0.55 ? "#17394d" : "#2b7fb8");
+  g.addColorStop(0.42, storm > 0.55 ? "#4b7d91" : "#8fd3e8");
+  g.addColorStop(0.62, "#f6d9a0");
+  g.addColorStop(1, "#1b6f7d");
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, W, H);
+
+  // Low sun, placed by heading so turns feel spatial.
+  const sunBearing = wrapAngle(-2.25 - state.heading);
+  const sunX = W / 2 + Math.tan(clamp(sunBearing, -1.1, 1.1)) * W * 0.42;
+  const sunY = H * 0.30 + state.pitch * H * 0.18;
+  const glow = ctx.createRadialGradient(sunX, sunY, 4, sunX, sunY, 190);
+  glow.addColorStop(0, "rgba(255,244,190,.96)");
+  glow.addColorStop(0.18, "rgba(255,205,105,.55)");
+  glow.addColorStop(1, "rgba(255,190,90,0)");
+  ctx.fillStyle = glow;
+  ctx.fillRect(sunX - 200, sunY - 200, 400, 400);
+  ctx.beginPath(); ctx.arc(sunX, sunY, 34, 0, TAU);
+  ctx.fillStyle = "#fff3bd"; ctx.fill();
+
+  // Layered clouds drifting against the heading.
+  for (let layer = 0; layer < 3; layer++) {
+    const baseY = H * (0.10 + layer * 0.075) + state.pitch * H * 0.12;
+    for (let i = 0; i < 8; i++) {
+      const seed = layer * 100 + i * 17;
+      const drift = (state.time * (3 + layer * 2) + seeded(seed) * W * 1.5 - state.heading * 180) % (W + 420);
+      const cx = drift - 210;
+      const cy = baseY + Math.sin(seed + state.time * 0.08) * 12;
+      const s = 0.42 + seeded(seed + 3) * 0.55 + layer * 0.10;
+      ctx.save();
+      ctx.translate(cx, cy); ctx.scale(s, s * 0.48);
+      ctx.fillStyle = layer === 2 && state.target >= 7 ? "rgba(65,86,101,.52)" : "rgba(255,255,255,.58)";
+      for (const [ox, oy, r] of [[-72,8,48],[-28,-12,62],[30,-18,70],[82,8,50],[0,18,76]]) {
+        ctx.beginPath(); ctx.arc(ox, oy, r, 0, TAU); ctx.fill();
+      }
+      ctx.restore();
+    }
+  }
+}
+
+function drawSeaAndTerrain() {
+  const horizon = H * (0.43 + state.pitch * 0.55);
+  const sea = ctx.createLinearGradient(0, horizon, 0, H);
+  sea.addColorStop(0, "#7fc9c4");
+  sea.addColorStop(0.28, "#247f92");
+  sea.addColorStop(1, "#0b435e");
+  ctx.fillStyle = sea;
+  ctx.fillRect(0, horizon, W, H - horizon);
+
+  // Moving specular flecks on the water.
+  ctx.save();
+  ctx.globalAlpha = 0.34;
+  ctx.strokeStyle = "#dffcff";
+  ctx.lineWidth = 1.4;
+  for (let i = 0; i < 90; i++) {
+    const row = seeded(i * 3 + Math.floor(state.time * 2));
+    const yy = horizon + 18 + Math.pow(seeded(i * 7), 1.7) * (H - horizon - 30);
+    const xx = ((seeded(i * 11) * W + state.time * (8 + row * 18) - state.x * 0.015) % (W + 80) + W + 80) % (W + 80) - 40;
+    const len = 8 + (yy - horizon) * 0.055;
+    ctx.beginPath(); ctx.moveTo(xx, yy); ctx.lineTo(xx + len, yy); ctx.stroke();
+  }
+  ctx.restore();
+
+  // Islands far-to-near as shaded silhouettes with beaches and ridges.
+  const sorted = ISLANDS.map(isl => {
+    const p = project(isl.x, isl.y, 0);
+    return { isl, p };
+  }).filter(o => o.p.fwd > -500).sort((a, b) => b.p.depth - a.p.depth);
+
+  for (const { isl, p } of sorted) {
+    if (p.x < -W * 0.8 || p.x > W * 1.8) continue;
+    const width = clamp(isl.r * 2 * p.scale, 30, W * 2.4);
+    const peak = clamp(isl.h * p.scale, 8, H * 0.72);
+    const baseY = p.y + clamp(24 * p.scale, 2, 90);
+    const left = p.x - width / 2, right = p.x + width / 2;
+
+    // Beach ellipse.
+    ctx.beginPath();
+    ctx.ellipse(p.x, baseY, width * 0.52, Math.max(5, width * 0.075), 0, 0, TAU);
+    ctx.fillStyle = "rgba(244,222,164,.92)"; ctx.fill();
+
+    // Mountain body.
+    const body = ctx.createLinearGradient(left, baseY - peak, right, baseY);
+    body.addColorStop(0, `hsl(${isl.hue} 48% 30%)`);
+    body.addColorStop(0.52, `hsl(${isl.hue} 55% 42%)`);
+    body.addColorStop(1, `hsl(${isl.hue} 42% 22%)`);
+    ctx.beginPath();
+    ctx.moveTo(left, baseY);
+    const points = 15;
+    for (let i = 0; i <= points; i++) {
+      const t = i / points;
+      const ridge = Math.sin(t * Math.PI) * (0.78 + 0.22 * Math.sin(t * 17 + isl.x));
+      const shoulder = Math.exp(-Math.pow((t - 0.68) * 4.2, 2)) * 0.34;
+      ctx.lineTo(left + width * t, baseY - peak * Math.max(0.03, ridge + shoulder * Math.sin(t * Math.PI)));
+    }
+    ctx.lineTo(right, baseY);
+    ctx.closePath();
+    ctx.fillStyle = body; ctx.fill();
+
+    // Sunlit ridge strokes and terrace/contour lines.
+    ctx.save();
+    ctx.clip();
+    ctx.strokeStyle = "rgba(255,255,220,.20)";
+    ctx.lineWidth = Math.max(1, width * 0.004);
+    for (let i = 1; i <= 5; i++) {
+      const yy = baseY - peak * i / 6;
+      ctx.beginPath();
+      ctx.moveTo(left + width * 0.08, yy + peak * 0.08);
+      ctx.quadraticCurveTo(p.x, yy - peak * 0.10, right - width * 0.08, yy + peak * 0.05);
+      ctx.stroke();
+    }
+    // Tiny white houses near shore on larger islands.
+    if (width > 180) {
+      for (let i = 0; i < 18; i++) {
+        const hx = left + width * (0.16 + seeded(isl.x + i * 13) * 0.68);
+        const hy = baseY - peak * (0.05 + seeded(isl.y + i * 7) * 0.16);
+        const s = clamp(width * 0.012, 2, 9);
+        ctx.fillStyle = i % 4 ? "rgba(255,250,235,.92)" : "rgba(255,183,102,.95)";
+        ctx.fillRect(hx, hy, s, s * 0.72);
+      }
+    }
+    ctx.restore();
+
+    if (isl.name === "Cinder Cone" && width > 120) {
+      ctx.beginPath();
+      ctx.ellipse(p.x + width * 0.03, baseY - peak * 0.96, width * 0.075, peak * 0.045, 0, 0, TAU);
+      ctx.fillStyle = "#ff7a3c"; ctx.fill();
+      ctx.fillStyle = "rgba(80,80,90,.35)";
+      for (let i = 0; i < 5; i++) {
+        ctx.beginPath();
+        ctx.arc(p.x + width * (0.04 + i * 0.035), baseY - peak * (1.02 + i * 0.09), width * (0.035 + i * 0.012), 0, TAU);
+        ctx.fill();
+      }
+    }
+  }
+}
+
+function drawRunway() {
+  const cx = 9380, cy = -1420;
+  if (Math.hypot(cx - state.x, cy - state.y) > 2800) return;
+  const corners = [
+    [cx - 430, cy - 72], [cx + 430, cy - 72],
+    [cx + 430, cy + 72], [cx - 430, cy + 72]
+  ].map(([x, y]) => project(x, y, 18));
+  if (corners.some(p => p.fwd < 20)) return;
+  ctx.beginPath();
+  corners.forEach((p, i) => i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y));
+  ctx.closePath();
+  ctx.fillStyle = "#26333d"; ctx.fill();
+  ctx.strokeStyle = "rgba(255,255,255,.9)"; ctx.lineWidth = 2; ctx.stroke();
+
+  // Centreline dashes.
+  ctx.strokeStyle = "#ffffff";
+  for (let i = 0; i < 9; i++) {
+    const t0 = i / 9 + 0.025, t1 = t0 + 0.045;
+    const a = project(lerp(cx - 390, cx + 390, t0), cy, 20);
+    const b = project(lerp(cx - 390, cx + 390, t1), cy, 20);
+    ctx.lineWidth = clamp(7 * a.scale, 1, 8);
+    ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+  }
+  // Threshold bars and edge lights.
+  for (let i = -3; i <= 3; i++) {
+    const a = project(cx - 405, cy + i * 17, 20);
+    const b = project(cx - 350, cy + i * 17, 20);
+    ctx.lineWidth = clamp(6 * a.scale, 1, 7);
+    ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+  }
+  for (let i = 0; i <= 12; i++) {
+    for (const side of [-82, 82]) {
+      const p = project(cx - 430 + i * 72, cy + side, 24);
+      ctx.beginPath(); ctx.arc(p.x, p.y, clamp(5 * p.scale, 1.2, 5), 0, TAU);
+      ctx.fillStyle = "#ffe58a"; ctx.fill();
+    }
+  }
+}
+
+function drawRing(point, active, index) {
+  const p = project(point.x, point.y, point.alt);
+  if (!p.visible || p.x < -260 || p.x > W + 260 || p.y < -260 || p.y > H + 260) return;
+  const radius = clamp(point.ring * p.scale, 8, 250);
+  const pulse = active ? 1 + Math.sin(state.time * 4.2) * 0.035 : 1;
+  ctx.save();
+  ctx.translate(p.x, p.y);
+  ctx.rotate(state.roll * -0.12);
+  ctx.shadowColor = active ? "#ffd166" : "rgba(130,220,255,.7)";
+  ctx.shadowBlur = active ? 24 : 10;
+  ctx.lineWidth = clamp(radius * 0.075, 3, 13);
+  ctx.strokeStyle = active ? "#ffd166" : "rgba(155,225,255,.72)";
+  ctx.beginPath(); ctx.ellipse(0, 0, radius * pulse, radius * 0.82 * pulse, 0, 0, TAU); ctx.stroke();
+  ctx.shadowBlur = 0;
+  ctx.lineWidth = Math.max(1.5, radius * 0.025);
+  ctx.strokeStyle = "rgba(255,255,255,.92)";
+  ctx.beginPath(); ctx.ellipse(0, 0, radius * 0.88, radius * 0.72, 0, 0, TAU); ctx.stroke();
+  // Four beacon studs make the gate readable at distance.
+  for (let i = 0; i < 4; i++) {
+    const a = i * Math.PI / 2 + state.time * (active ? 0.7 : 0.15);
+    ctx.beginPath();
+    ctx.arc(Math.cos(a) * radius, Math.sin(a) * radius * 0.82, clamp(radius * 0.055, 2, 7), 0, TAU);
+    ctx.fillStyle = active ? "#fff2b0" : "#c9f2ff"; ctx.fill();
+  }
+  if (active && radius > 24) {
+    ctx.font = `700 ${clamp(radius * 0.24, 13, 30)}px system-ui`;
+    ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    ctx.fillStyle = "rgba(255,255,255,.95)";
+    ctx.fillText(String(index + 1), 0, 1);
+  }
+  ctx.restore();
+}
+
+function drawRainAndBirds() {
+  if (state.target >= 4 && state.target <= 9) {
+    ctx.save();
+    ctx.strokeStyle = "rgba(220,245,255,.42)";
+    ctx.lineWidth = 1.3;
+    for (let i = 0; i < 130; i++) {
+      const x = (seeded(i * 19) * W + state.time * 260) % W;
+      const y = (seeded(i * 23) * H + state.time * 620) % H;
+      ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x - 9, y + 24); ctx.stroke();
+    }
+    ctx.restore();
+  }
+  ctx.save();
+  ctx.strokeStyle = "rgba(20,45,58,.72)";
+  ctx.lineWidth = 2;
+  for (let i = 0; i < 9; i++) {
+    const bx = ((seeded(i * 31) * W + state.time * (18 + i * 2)) % (W + 160)) - 80;
+    const by = H * (0.22 + seeded(i * 37) * 0.22) + Math.sin(state.time * 2 + i) * 7;
+    const flap = Math.sin(state.time * 7 + i * 1.7) * 5;
+    ctx.beginPath();
+    ctx.moveTo(bx - 13, by + flap);
+    ctx.quadraticCurveTo(bx - 4, by - 5, bx, by);
+    ctx.quadraticCurveTo(bx + 4, by - 5, bx + 13, by + flap);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawAircraftChase() {
+  const bob = Math.sin(state.time * 2.1) * 3;
+  const cx = W / 2, cy = H * 0.68 + bob + state.pitch * H * 0.10;
+  const s = clamp(Math.min(W, H) / 720, 0.72, 1.25);
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.rotate(state.roll * 0.72);
+  ctx.scale(s, s);
+
+  // Soft shadow / spray beneath the floatplane.
+  ctx.beginPath();
+  ctx.ellipse(0, 118, 190, 24, 0, 0, TAU);
+  ctx.fillStyle = "rgba(0,25,38,.24)"; ctx.fill();
+
+  // Tailplane and fin.
+  ctx.fillStyle = "#f3f7f4";
+  ctx.beginPath();
+  ctx.moveTo(-24, 48); ctx.lineTo(-118, 82); ctx.lineTo(-106, 96); ctx.lineTo(-18, 66); ctx.closePath(); ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(24, 48); ctx.lineTo(118, 82); ctx.lineTo(106, 96); ctx.lineTo(18, 66); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = "#e4572e";
+  ctx.beginPath();
+  ctx.moveTo(-8, 34); ctx.lineTo(0, -62); ctx.lineTo(20, -58); ctx.lineTo(18, 38); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = "#ffd166";
+  ctx.beginPath(); ctx.arc(4, -34, 10, 0, TAU); ctx.fill();
+
+  // Main wing, seen from behind and slightly above.
+  const wingGrad = ctx.createLinearGradient(-260, 0, 260, 0);
+  wingGrad.addColorStop(0, "#dbe8e6");
+  wingGrad.addColorStop(0.5, "#ffffff");
+  wingGrad.addColorStop(1, "#cfdfdd");
+  ctx.fillStyle = wingGrad;
+  ctx.beginPath();
+  ctx.moveTo(-28, -18);
+  ctx.lineTo(-258, 34); ctx.lineTo(-246, 58); ctx.lineTo(-34, 30);
+  ctx.lineTo(34, 30); ctx.lineTo(246, 58); ctx.lineTo(258, 34); ctx.lineTo(28, -18);
+  ctx.closePath(); ctx.fill();
+  ctx.strokeStyle = "rgba(35,70,82,.35)"; ctx.lineWidth = 2; ctx.stroke();
+  // Coral wing stripes and navigation lights.
+  ctx.fillStyle = "#e4572e";
+  ctx.fillRect(-238, 38, 54, 12); ctx.fillRect(184, 38, 54, 12);
+  ctx.beginPath(); ctx.arc(-252, 42, 7, 0, TAU); ctx.fillStyle = "#ff3b30"; ctx.fill();
+  ctx.beginPath(); ctx.arc(252, 42, 7, 0, TAU); ctx.fillStyle = "#2ee66b"; ctx.fill();
+
+  // Fuselage.
+  const bodyGrad = ctx.createLinearGradient(-58, -80, 58, 90);
+  bodyGrad.addColorStop(0, "#ffffff");
+  bodyGrad.addColorStop(0.55, "#e8f1ef");
+  bodyGrad.addColorStop(1, "#b9cfcc");
+  ctx.fillStyle = bodyGrad;
+  ctx.beginPath();
+  ctx.moveTo(0, -104);
+  ctx.bezierCurveTo(36, -92, 46, -42, 42, 18);
+  ctx.bezierCurveTo(39, 66, 24, 98, 0, 104);
+  ctx.bezierCurveTo(-24, 98, -39, 66, -42, 18);
+  ctx.bezierCurveTo(-46, -42, -36, -92, 0, -104);
+  ctx.closePath(); ctx.fill();
+  ctx.strokeStyle = "rgba(35,70,82,.32)"; ctx.stroke();
+
+  // Canopy and lit instrument glow.
+  const canopy = ctx.createLinearGradient(-34, -76, 34, -8);
+  canopy.addColorStop(0, "#bdefff");
+  canopy.addColorStop(0.55, "#276b8c");
+  canopy.addColorStop(1, "#102f45");
+  ctx.fillStyle = canopy;
+  ctx.beginPath();
+  ctx.moveTo(0, -88);
+  ctx.bezierCurveTo(27, -80, 34, -50, 30, -20);
+  ctx.lineTo(-30, -20);
+  ctx.bezierCurveTo(-34, -50, -27, -80, 0, -88);
+  ctx.closePath(); ctx.fill();
+  ctx.fillStyle = "rgba(255,209,102,.88)";
+  for (let i = -2; i <= 2; i++) {
+    ctx.beginPath(); ctx.arc(i * 11, -28, 3.2, 0, TAU); ctx.fill();
+  }
+  ctx.strokeStyle = "rgba(255,255,255,.72)"; ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.moveTo(-20, -72); ctx.quadraticCurveTo(-6, -82, 15, -74); ctx.stroke();
+
+  // Medical cargo stripe and cross.
+  ctx.fillStyle = "#e4572e"; ctx.fillRect(-42, 18, 84, 18);
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(-6, 42, 12, 34); ctx.fillRect(-17, 53, 34, 12);
+
+  // Floats and struts.
+  ctx.strokeStyle = "#47616b"; ctx.lineWidth = 6;
+  for (const side of [-1, 1]) {
+    ctx.beginPath(); ctx.moveTo(side * 34, 48); ctx.lineTo(side * 88, 92); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(side * 18, 72); ctx.lineTo(side * 88, 94); ctx.stroke();
+    const fg = ctx.createLinearGradient(side * 40, 88, side * 145, 112);
+    fg.addColorStop(0, "#f7fbf8"); fg.addColorStop(1, "#9fb8b4");
+    ctx.fillStyle = fg;
+    ctx.beginPath();
+    ctx.moveTo(side * 38, 96);
+    ctx.quadraticCurveTo(side * 112, 82, side * 148, 98);
+    ctx.quadraticCurveTo(side * 112, 116, side * 42, 112);
+    ctx.closePath(); ctx.fill();
+  }
+
+  // Propeller blur at the nose.
+  ctx.save();
+  ctx.translate(0, -94);
+  ctx.globalAlpha = 0.20;
+  ctx.fillStyle = "#eaf7ff";
+  ctx.beginPath(); ctx.ellipse(0, 0, 86, 13, Math.sin(state.time * 42) * 0.08, 0, TAU); ctx.fill();
+  ctx.restore();
+  ctx.restore();
+}
+
+function gauge(cx, cy, r, label, value, min, max, unit, colour) {
+  ctx.save();
+  ctx.beginPath(); ctx.arc(cx, cy, r, 0, TAU);
+  ctx.fillStyle = "#10222e"; ctx.fill();
+  ctx.lineWidth = 3; ctx.strokeStyle = "rgba(210,240,255,.75)"; ctx.stroke();
+  for (let i = 0; i <= 10; i++) {
+    const a = Math.PI * 0.75 + i / 10 * Math.PI * 1.5;
+    const r1 = r * 0.78, r2 = r * (i % 5 === 0 ? 0.62 : 0.69);
+    ctx.beginPath();
+    ctx.moveTo(cx + Math.cos(a) * r1, cy + Math.sin(a) * r1);
+    ctx.lineTo(cx + Math.cos(a) * r2, cy + Math.sin(a) * r2);
+    ctx.strokeStyle = "rgba(255,255,255,.78)"; ctx.lineWidth = i % 5 === 0 ? 2.4 : 1.2; ctx.stroke();
+  }
+  const t = clamp((value - min) / (max - min), 0, 1);
+  const a = Math.PI * 0.75 + t * Math.PI * 1.5;
+  ctx.beginPath();
+  ctx.moveTo(cx, cy);
+  ctx.lineTo(cx + Math.cos(a) * r * 0.68, cy + Math.sin(a) * r * 0.68);
+  ctx.strokeStyle = colour; ctx.lineWidth = 4; ctx.lineCap = "round"; ctx.stroke();
+  ctx.beginPath(); ctx.arc(cx, cy, 5, 0, TAU); ctx.fillStyle = "#f7fbff"; ctx.fill();
+  ctx.textAlign = "center";
+  ctx.fillStyle = "#dceef7"; ctx.font = `700 ${Math.max(10, r * 0.24)}px system-ui`;
+  ctx.fillText(label, cx, cy + r * 0.48);
+  ctx.fillStyle = "#ffffff"; ctx.font = `800 ${Math.max(12, r * 0.30)}px system-ui`;
+  ctx.fillText(`${Math.round(value)}${unit}`, cx, cy + r * 0.76);
+  ctx.restore();
+}
+
+function drawCockpit() {
+  const dashY = H * 0.69;
+  // Windscreen pillars and glareshield.
+  ctx.fillStyle = "rgba(9,25,36,.94)";
+  ctx.beginPath();
+  ctx.moveTo(0, H); ctx.lineTo(0, H * 0.24); ctx.lineTo(W * 0.055, H * 0.20);
+  ctx.lineTo(W * 0.105, dashY); ctx.lineTo(W * 0.895, dashY);
+  ctx.lineTo(W * 0.945, H * 0.20); ctx.lineTo(W, H * 0.24); ctx.lineTo(W, H);
+  ctx.closePath(); ctx.fill();
+  ctx.fillStyle = "#162f3e";
+  ctx.fillRect(W * 0.075, dashY, W * 0.85, H - dashY);
+  ctx.strokeStyle = "rgba(160,220,245,.28)"; ctx.lineWidth = 2;
+  ctx.strokeRect(W * 0.075, dashY, W * 0.85, H - dashY);
+
+  // Nose and propeller arc.
+  ctx.save();
+  ctx.translate(W / 2, dashY + 8);
+  ctx.fillStyle = "#eef6f3";
+  ctx.beginPath();
+  ctx.moveTo(-105, 42); ctx.quadraticCurveTo(0, -58, 105, 42); ctx.lineTo(72, 58); ctx.lineTo(-72, 58); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = "#e4572e"; ctx.fillRect(-72, 34, 144, 13);
+  ctx.globalAlpha = 0.16; ctx.fillStyle = "#ffffff";
+  ctx.beginPath(); ctx.ellipse(0, -24, 190, 24, Math.sin(state.time * 40) * 0.05, 0, TAU); ctx.fill();
+  ctx.restore();
+
+  const gy = H * 0.845, gr = clamp(H * 0.085, 46, 72);
+  gauge(W * 0.30, gy, gr, "ALT FT", state.alt, 0, 2000, "", "#ffd166");
+  gauge(W * 0.50, gy, gr, "SPEED KT", state.speed, 0, 220, "", "#7ee0ff");
+  gauge(W * 0.70, gy, gr, "HEADING", deg(state.heading), 0, 360, "°", "#9dffb0");
+
+  // Artificial horizon.
+  const hx = W * 0.50, hy = H * 0.735, hr = clamp(H * 0.052, 30, 46);
+  ctx.save();
+  ctx.beginPath(); ctx.arc(hx, hy, hr, 0, TAU); ctx.clip();
+  ctx.translate(hx, hy); ctx.rotate(-state.roll);
+  ctx.fillStyle = "#62b6dd"; ctx.fillRect(-hr * 1.5, -hr * 1.5 + state.pitch * 90, hr * 3, hr * 1.5);
+  ctx.fillStyle = "#8a6844"; ctx.fillRect(-hr * 1.5, state.pitch * 90, hr * 3, hr * 1.5);
+  ctx.strokeStyle = "#fff"; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(-hr, state.pitch * 90); ctx.lineTo(hr, state.pitch * 90); ctx.stroke();
+  ctx.restore();
+  ctx.beginPath(); ctx.arc(hx, hy, hr, 0, TAU); ctx.strokeStyle = "rgba(255,255,255,.8)"; ctx.lineWidth = 2; ctx.stroke();
+  ctx.strokeStyle = "#ffd166"; ctx.lineWidth = 4;
+  ctx.beginPath(); ctx.moveTo(hx - 30, hy); ctx.lineTo(hx - 8, hy); ctx.lineTo(hx, hy + 7); ctx.lineTo(hx + 8, hy); ctx.lineTo(hx + 30, hy); ctx.stroke();
+
+  // Yoke.
+  ctx.save();
+  ctx.translate(W / 2, H * 0.965); ctx.rotate(state.roll * 0.55);
+  ctx.strokeStyle = "#0a1720"; ctx.lineWidth = 15; ctx.lineCap = "round";
+  ctx.beginPath(); ctx.moveTo(-105, -34); ctx.quadraticCurveTo(0, 18, 105, -34); ctx.stroke();
+  ctx.strokeStyle = "#314b5a"; ctx.lineWidth = 7;
+  ctx.beginPath(); ctx.moveTo(-105, -34); ctx.quadraticCurveTo(0, 18, 105, -34); ctx.stroke();
+  ctx.restore();
+}
+
+function panel(x, y, w, h, alpha = 0.58) {
+  roundedRect(x, y, w, h, 16);
+  ctx.fillStyle = `rgba(4,24,36,${alpha})`; ctx.fill();
+  ctx.strokeStyle = "rgba(190,235,255,.28)"; ctx.lineWidth = 1; ctx.stroke();
+}
+
+function bar(x, y, w, value, colour, label) {
+  ctx.fillStyle = "rgba(255,255,255,.18)";
+  roundedRect(x, y, w, 9, 5); ctx.fill();
+  ctx.fillStyle = colour;
+  roundedRect(x, y, w * clamp(value / 100, 0, 1), 9, 5); ctx.fill();
+  ctx.fillStyle = "rgba(235,248,255,.88)";
+  ctx.font = "700 11px system-ui"; ctx.textAlign = "left"; ctx.textBaseline = "alphabetic";
+  ctx.fillText(label, x, y - 5);
+}
+
+function drawHUD() {
+  const t = targetPoint();
+  const dist = distanceToTarget();
+  const rel = wrapAngle(bearingTo(t.x, t.y) - state.heading);
+
+  // Primary flight data, always readable in screenshots.
+  panel(22, 22, 318, 112, 0.62);
+  ctx.textAlign = "left"; ctx.textBaseline = "alphabetic";
+  ctx.fillStyle = "#ffd166"; ctx.font = "800 13px system-ui";
+  ctx.fillText("ISLAND COURIER · MONSOON ROUTE", 40, 48);
+  ctx.fillStyle = "#ffffff"; ctx.font = "800 27px system-ui";
+  ctx.fillText(`ALT ${Math.round(state.alt)} ft`, 40, 84);
+  ctx.font = "800 21px system-ui";
+  ctx.fillText(`${Math.round(state.speed)} kt`, 228, 84);
+  ctx.fillStyle = "#bfeaff"; ctx.font = "700 17px system-ui";
+  ctx.fillText(`HDG ${pad3(deg(state.heading))}°`, 40, 112);
+  ctx.fillText(`V/S ${state.vertical >= 0 ? "+" : ""}${Math.round(state.vertical)} fpm`, 150, 112);
+
+  // Mission card.
+  panel(W - 342, 22, 320, 132, 0.62);
+  ctx.fillStyle = "#ffd166"; ctx.font = "800 13px system-ui";
+  ctx.fillText(state.target >= ROUTE.length ? "DELIVERY COMPLETE" : `GATE ${Math.min(state.target + 1, 12)} / 12 · ${t.name.toUpperCase()}`, W - 322, 48);
+  ctx.fillStyle = "#ffffff"; ctx.font = "800 27px system-ui";
+  ctx.fillText(`SCORE ${Math.round(state.score).toLocaleString()}`, W - 322, 82);
+  ctx.fillStyle = "#bfeaff"; ctx.font = "700 15px system-ui";
+  const mm = Math.floor(state.missionTime / 60), ss = Math.floor(state.missionTime % 60);
+  ctx.fillText(`TIME ${mm}:${String(ss).padStart(2, "0")}   RANGE ${(dist / 1000).toFixed(2)} km`, W - 322, 108);
+  bar(W - 322, 132, 126, state.fuel, state.fuel < 22 ? "#ff6b5e" : "#ffd166", "FUEL");
+  bar(W - 176, 132, 126, state.cargo, state.cargo < 45 ? "#ff6b5e" : "#7ee0a3", "CARGO");
+
+  // Compass ribbon.
+  const cw = Math.min(520, W * 0.42), cx = W / 2 - cw / 2, cy = 24;
+  panel(cx, cy, cw, 48, 0.52);
+  ctx.save();
+  roundedRect(cx, cy, cw, 48, 16); ctx.clip();
+  const hdg = deg(state.heading);
+  for (let d = -60; d <= 60; d += 15) {
+    const value = ((Math.round((hdg + d) / 15) * 15) % 360 + 360) % 360;
+    const offset = wrapAngle((value - hdg) * Math.PI / 180) * 180 / Math.PI;
+    const x = W / 2 + offset / 60 * cw / 2;
+    ctx.strokeStyle = "rgba(255,255,255,.65)"; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.moveTo(x, cy + 30); ctx.lineTo(x, cy + 42); ctx.stroke();
+    ctx.fillStyle = value % 90 === 0 ? "#ffd166" : "#e8f7ff";
+    ctx.font = "800 13px system-ui"; ctx.textAlign = "center";
+    ctx.fillText(value === 0 ? "N" : value === 90 ? "E" : value === 180 ? "S" : value === 270 ? "W" : pad3(value), x, cy + 23);
+  }
+  // Target bug.
+  const bugX = W / 2 + clamp(rel * 180 / Math.PI, -58, 58) / 60 * cw / 2;
+  ctx.fillStyle = "#ffd166";
+  ctx.beginPath(); ctx.moveTo(bugX, cy + 43); ctx.lineTo(bugX - 7, cy + 32); ctx.lineTo(bugX + 7, cy + 32); ctx.closePath(); ctx.fill();
+  ctx.restore();
+  ctx.fillStyle = "#ffffff";
+  ctx.beginPath(); ctx.moveTo(W / 2, cy + 48); ctx.lineTo(W / 2 - 8, cy + 36); ctx.lineTo(W / 2 + 8, cy + 36); ctx.closePath(); ctx.fill();
+
+  // Direction arrow when the gate is off-centre.
+  if (state.mode === "flying" && Math.abs(rel) > 0.16) {
+    ctx.save();
+    ctx.translate(W / 2, H * 0.20);
+    ctx.rotate(clamp(rel, -1.2, 1.2));
+    ctx.fillStyle = "rgba(255,209,102,.95)";
+    ctx.beginPath(); ctx.moveTo(0, -24); ctx.lineTo(15, 14); ctx.lineTo(0, 5); ctx.lineTo(-15, 14); ctx.closePath(); ctx.fill();
+    ctx.restore();
+  }
+
+  // Route progress.
+  const pw = Math.min(560, W * 0.46), px = W / 2 - pw / 2, py = H - 38;
+  panel(px, py - 18, pw, 42, 0.48);
+  for (let i = 0; i < ROUTE.length; i++) {
+    const x = px + 28 + i * (pw - 56) / (ROUTE.length - 1);
+    ctx.beginPath(); ctx.arc(x, py + 3, i === state.target ? 8 : 5, 0, TAU);
+    ctx.fillStyle = i < state.target ? "#7ee0a3" : i === state.target ? "#ffd166" : "rgba(255,255,255,.42)";
+    ctx.fill();
+    if (i < ROUTE.length - 1) {
+      ctx.strokeStyle = i < state.target ? "rgba(126,224,163,.75)" : "rgba(255,255,255,.25)";
+      ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(x + 7, py + 3); ctx.lineTo(x + (pw - 56) / 11 - 7, py + 3); ctx.stroke();
+    }
+  }
+
+  // Message and controls.
+  if (state.time < state.messageUntil || state.mode !== "flying") {
+    ctx.textAlign = "center";
+    ctx.font = "800 25px system-ui";
+    const text = state.message;
+    const tw = ctx.measureText(text).width + 44;
+    panel(W / 2 - tw / 2, H * 0.145, tw, 48, 0.58);
+    ctx.fillStyle = "#ffffff"; ctx.fillText(text, W / 2, H * 0.145 + 32);
+  }
+  ctx.textAlign = "left"; ctx.font = "600 13px system-ui"; ctx.fillStyle = "rgba(240,250,255,.88)";
+  ctx.fillText("← → bank · ↑ ↓ pitch · W/S throttle · C camera · Space boost · P pause", 24, H - 24);
+  ctx.textAlign = "right";
+  ctx.fillText(`WIND ${Math.round(state.wind + state.gust)} kt · ${state.camera.toUpperCase()} VIEW`, W - 24, H - 24);
+
+  if (state.flash > 0) {
+    ctx.fillStyle = `rgba(255,224,130,${state.flash * 0.22})`;
+    ctx.fillRect(0, 0, W, H);
+  }
+}
+
+function drawMenu() {
+  drawWorld();
+  ctx.fillStyle = "rgba(3,20,32,.38)"; ctx.fillRect(0, 0, W, H);
+  const bw = Math.min(760, W * 0.82), bh = Math.min(520, H * 0.78);
+  const bx = W / 2 - bw / 2, by = H / 2 - bh / 2;
+  panel(bx, by, bw, bh, 0.78);
+  ctx.textAlign = "center";
+  ctx.fillStyle = "#ffd166"; ctx.font = "900 15px system-ui";
+  ctx.fillText("MEDICINE RUN · TWELVE GATES · ONE STORM", W / 2, by + 58);
+  ctx.fillStyle = "#ffffff"; ctx.font = "900 58px system-ui";
+  ctx.fillText("ISLAND COURIER", W / 2, by + 122);
+  ctx.fillStyle = "#bfeaff"; ctx.font = "800 25px system-ui";
+  ctx.fillText("Monsoon Route", W / 2, by + 160);
+  ctx.fillStyle = "#eef8ff"; ctx.font = "500 18px system-ui";
+  const lines = [
+    "Fly the coral floatplane through every golden ring,",
+    "keep the medicine intact in gusting crosswinds,",
+    "then land gently on Harbour Field runway."
+  ];
+  lines.forEach((line, i) => ctx.fillText(line, W / 2, by + 208 + i * 28));
+
+  const controls = [
+    ["← → / A D", "bank and turn"], ["↑ ↓", "climb and descend"],
+    ["W / S", "throttle"], ["Mouse hold", "steer"],
+    ["C", "chase / cockpit"], ["Space", "boost"]
+  ];
+  ctx.font = "700 15px system-ui";
+  controls.forEach(([key, action], i) => {
+    const col = i % 2, row = Math.floor(i / 2);
+    const x = W / 2 + (col ? 28 : -bw * 0.36);
+    const y = by + 318 + row * 34;
+    ctx.textAlign = "left"; ctx.fillStyle = "#ffd166"; ctx.fillText(key, x, y);
+    ctx.fillStyle = "#e8f7ff"; ctx.fillText(action, x + 112, y);
+  });
+
+  const pulse = 1 + Math.sin(state.time * 3) * 0.02;
+  ctx.save(); ctx.translate(W / 2, by + bh - 58); ctx.scale(pulse, pulse);
+  roundedRect(-150, -27, 300, 54, 27);
+  ctx.fillStyle = "#e4572e"; ctx.fill();
+  ctx.fillStyle = "#ffffff"; ctx.font = "900 20px system-ui"; ctx.textAlign = "center";
+  ctx.fillText("▶  LAUNCH  (ENTER)", 0, 7);
+  ctx.restore();
+}
+
+function drawEnd(title, subtitle) {
+  drawWorld();
+  ctx.fillStyle = "rgba(3,20,32,.46)"; ctx.fillRect(0, 0, W, H);
+  const bw = Math.min(680, W * 0.8), bh = 360;
+  panel(W / 2 - bw / 2, H / 2 - bh / 2, bw, bh, 0.82);
+  ctx.textAlign = "center";
+  ctx.fillStyle = "#ffd166"; ctx.font = "900 16px system-ui";
+  ctx.fillText("ISLAND COURIER · MONSOON ROUTE", W / 2, H / 2 - 112);
+  ctx.fillStyle = "#ffffff"; ctx.font = "900 48px system-ui";
+  ctx.fillText(title, W / 2, H / 2 - 52);
+  ctx.fillStyle = "#d9f2ff"; ctx.font = "500 19px system-ui";
+  ctx.fillText(subtitle, W / 2, H / 2 - 8);
+  ctx.fillStyle = "#ffffff"; ctx.font = "800 28px system-ui";
+  ctx.fillText(`SCORE ${Math.round(state.score).toLocaleString()} · CARGO ${Math.round(state.cargo)}%`, W / 2, H / 2 + 52);
+  ctx.fillStyle = "#ffd166"; ctx.font = "800 18px system-ui";
+  ctx.fillText("Press Enter or click to fly again", W / 2, H / 2 + 112);
+}
+
+function drawWorld() {
+  ctx.save();
+  if (state.shake > 0) {
+    ctx.translate((Math.random() - 0.5) * state.shake * 14, (Math.random() - 0.5) * state.shake * 10);
+  }
+  drawSky();
+  drawSeaAndTerrain();
+  drawRunway();
+  // Future gates first, active gate last.
+  for (let i = ROUTE.length - 1; i >= state.target; i--) {
+    if (i !== state.target) drawRing(ROUTE[i], false, i);
+  }
+  if (state.target < ROUTE.length) drawRing(ROUTE[state.target], true, state.target);
+  drawRainAndBirds();
+  if (state.camera === "cockpit") drawCockpit();
+  else drawAircraftChase();
+  ctx.restore();
+  drawHUD();
+}
+
+function beep(freq = 880, dur = 0.12, type = "sine", gain = 0.05) {
+  if (!state.sound || !audio) return;
+  const osc = audio.createOscillator(), g = audio.createGain();
+  osc.type = type; osc.frequency.value = freq;
+  g.gain.setValueAtTime(gain, audio.currentTime);
+  g.gain.exponentialRampToValueAtTime(0.0001, audio.currentTime + dur);
+  osc.connect(g).connect(audio.destination);
+  osc.start(); osc.stop(audio.currentTime + dur);
+}
+
+function ensureAudio() {
+  if (audio) { if (audio.state === "suspended") audio.resume(); return; }
+  try {
+    audio = new (window.AudioContext || window.webkitAudioContext)();
+    engineOsc = audio.createOscillator();
+    engineGain = audio.createGain();
+    engineOsc.type = "sawtooth";
+    engineOsc.frequency.value = 72;
+    engineGain.gain.value = 0.0;
+    const filter = audio.createBiquadFilter();
+    filter.type = "lowpass"; filter.frequency.value = 420;
+    engineOsc.connect(filter).connect(engineGain).connect(audio.destination);
+    engineOsc.start();
+    state.sound = true;
+  } catch (_) {
+    state.sound = false;
+  }
+}
+
+function passGate() {
+  const t = targetPoint();
+  const centreError = Math.hypot(t.x - state.x, t.y - state.y, (t.alt - state.alt) * 0.72);
+  const precision = clamp(1 - centreError / (t.ring * 2.4), 0.25, 1);
+  const gained = Math.round(650 + precision * 650 + Math.max(0, 180 - state.missionTime * 0.35));
+  state.score += gained;
+  state.flash = 1;
+  state.lastRingAt = state.time;
+  beep(784, 0.13, "sine", 0.06);
+  setTimeout(() => beep(1175, 0.16, "sine", 0.05), 90);
+  state.target++;
+  if (state.target >= ROUTE.length) {
+    state.message = "All gates clear — land on Harbour Field";
+  } else {
+    const next = targetPoint();
+    state.message = `+${gained} · Gate ${state.target + 1}: ${next.name}`;
+  }
+  state.messageUntil = state.time + 3.6;
+}
+
+function finishLanding() {
+  const gentle = clamp(1 - Math.abs(state.vertical) / 900, 0, 1);
+  const centred = clamp(1 - Math.abs(state.y + 1420) / 90, 0, 1);
+  const bonus = Math.round(1200 + gentle * 900 + centred * 700 + state.cargo * 12 + state.fuel * 5);
+  state.score += bonus;
+  state.mode = "landed";
+  state.landings++;
+  state.message = `Touchdown bonus +${bonus}`;
+  beep(659, 0.16, "triangle", 0.06);
+  setTimeout(() => beep(988, 0.22, "triangle", 0.06), 130);
+}
+
+function crash(reason) {
+  if (state.mode !== "flying") return;
+  state.mode = "crashed";
+  state.message = reason;
+  state.shake = 1;
+  beep(130, 0.35, "sawtooth", 0.07);
+}
+
+function update(dt) {
+  state.time += dt;
+  state.flash = Math.max(0, state.flash - dt * 2.4);
+  state.shake = Math.max(0, state.shake - dt * 1.8);
+  if (state.mode !== "flying") {
+    if (engineGain) engineGain.gain.value *= 0.94;
+    return;
+  }
+  state.missionTime += dt;
+
+  const left = keys.has("ArrowLeft") || keys.has("KeyA");
+  const right = keys.has("ArrowRight") || keys.has("KeyD");
+  const up = keys.has("ArrowUp");
+  const down = keys.has("ArrowDown");
+  let bankInput = (right ? 1 : 0) - (left ? 1 : 0);
+  let pitchInput = (up ? 1 : 0) - (down ? 1 : 0);
+  if (state.mouseSteer) {
+    bankInput += clamp((state.mouseX - 0.5) * 2.4, -1, 1);
+    pitchInput += clamp((0.5 - state.mouseY) * 2.0, -1, 1);
+  }
+  bankInput = clamp(bankInput, -1, 1);
+  pitchInput = clamp(pitchInput, -1, 1);
+
+  if (keys.has("KeyW")) state.throttle = clamp(state.throttle + dt * 0.42, 0, 1);
+  if (keys.has("KeyS")) state.throttle = clamp(state.throttle - dt * 0.42, 0, 1);
+  const boost = keys.has("Space") && state.fuel > 1;
+
+  // Gusts strengthen in the monsoon bands and near the storm stair.
+  const stormBand = state.target >= 4 && state.target <= 9 ? 1.65 : 1;
+  state.wind = (7 + state.target * 0.85) * stormBand;
+  state.gust = Math.sin(state.time * 0.83) * 4.5 + Math.sin(state.time * 2.17) * 2.2;
+  const turbulence = (state.wind + Math.abs(state.gust)) * 0.0016;
+
+  state.roll = lerp(state.roll, bankInput * 0.72 + Math.sin(state.time * 3.1) * turbulence, 1 - Math.exp(-dt * 4.2));
+  state.pitch = lerp(state.pitch, pitchInput * 0.24, 1 - Math.exp(-dt * 3.4));
+  state.heading += state.roll * dt * clamp(state.speed / 125, 0.55, 1.35) * 0.72;
+  state.heading += state.gust * dt * 0.0009;
+
+  const targetSpeed = 58 + state.throttle * 112 + (boost ? 24 : 0) - Math.max(0, state.pitch) * 46 + Math.max(0, -state.pitch) * 28;
+  state.speed = lerp(state.speed, targetSpeed, 1 - Math.exp(-dt * 0.85));
+  const lift = clamp((state.speed - 62) / 55, 0, 1);
+  state.vertical = state.pitch * 1500 * lift - (1 - lift) * 520;
+  state.alt += state.vertical * dt / 60;
+
+  const groundSpeed = state.speed * 1.85;
+  state.x += Math.cos(state.heading) * groundSpeed * dt;
+  state.y += Math.sin(state.heading) * groundSpeed * dt;
+  // Crosswind drift, strongest when slow.
+  state.x += Math.sin(state.time * 0.4) * state.wind * dt * 0.22;
+  state.y += Math.cos(state.time * 0.31) * state.wind * dt * 0.18;
+
+  state.fuel = Math.max(0, state.fuel - dt * (0.20 + state.throttle * 0.34 + (boost ? 0.55 : 0)));
+  if (state.fuel <= 0) state.throttle = Math.max(0, state.throttle - dt * 0.25);
+  if (Math.abs(state.roll) > 0.62 || Math.abs(state.vertical) > 1250) {
+    state.cargo = Math.max(0, state.cargo - dt * 1.15);
+  }
+  state.score += dt * (state.speed * 0.018);
+
+  if (engineOsc && engineGain) {
+    engineOsc.frequency.value = 58 + state.throttle * 74 + (boost ? 18 : 0);
+    engineGain.gain.value = state.sound ? 0.012 + state.throttle * 0.020 : 0;
+  }
+
+  // Gate capture: generous arcade radius, precision still rewarded.
+  if (state.target < ROUTE.length && distanceToTarget() < targetPoint().ring * 1.55) {
+    passGate();
+  }
+
+  const ground = terrainHeight(state.x, state.y);
+  const overRunway = Math.abs(state.x - 9380) < 440 && Math.abs(state.y + 1420) < 86;
+  if (state.target >= ROUTE.length && overRunway && state.alt <= 92) {
+    if (state.speed < 142 && Math.abs(state.vertical) < 980 && Math.abs(wrapAngle(state.heading)) < 0.55) {
+      state.alt = 76;
+      finishLanding();
+    } else {
+      crash("Too fast or steep for Harbour Field");
+    }
+    return;
+  }
+  if (state.alt < ground + 54) {
+    crash(ground > 80 ? "Clipped the island ridge" : "Ditched in the reef shallows");
+    return;
+  }
+  if (state.alt > 2300) {
+    state.alt = 2300;
+    state.message = "Service ceiling — descend to the route";
+    state.messageUntil = state.time + 2;
+  }
+  if (state.cargo <= 0) crash("The medicine cargo broke loose");
+  if (state.missionTime > 720) crash("The storm closed every harbour");
+}
+
+function launch() {
+  ensureAudio();
+  resetMission();
+}
+
+window.addEventListener("keydown", e => {
+  if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Space"].includes(e.code)) e.preventDefault();
+  keys.add(e.code);
+  if (e.code === "Enter" && state.mode !== "flying") launch();
+  if (e.code === "KeyC" && !e.repeat) {
+    state.camera = state.camera === "chase" ? "cockpit" : "chase";
+    state.message = state.camera === "cockpit" ? "Cockpit view — instruments lit" : "Chase view";
+    state.messageUntil = state.time + 2;
+  }
+  if ((e.code === "KeyP" || e.code === "Escape") && !e.repeat) {
+    if (state.mode === "flying") { state.mode = "paused"; state.message = "Paused — press P to resume"; }
+    else if (state.mode === "paused") { state.mode = "flying"; state.message = "Back on route"; state.messageUntil = state.time + 1.6; }
+  }
+  if (e.code === "KeyM" && !e.repeat) {
+    ensureAudio();
+    state.sound = !state.sound;
+    state.message = state.sound ? "Sound on" : "Sound muted";
+    state.messageUntil = state.time + 1.6;
+  }
+  if (e.code === "KeyR" && !e.repeat && state.mode !== "menu") launch();
+});
+window.addEventListener("keyup", e => keys.delete(e.code));
+window.addEventListener("blur", () => keys.clear());
+
+canvas.addEventListener("pointerdown", e => {
+  state.mouseX = e.clientX / W; state.mouseY = e.clientY / H;
+  if (state.mode !== "flying" && state.mode !== "paused") launch();
+  else { ensureAudio(); state.mouseSteer = true; }
+});
+window.addEventListener("pointermove", e => {
+  state.mouseX = e.clientX / W; state.mouseY = e.clientY / H;
+});
+window.addEventListener("pointerup", () => { state.mouseSteer = false; });
+
+if (shot > 0) setShot(shot);
+
+let last = performance.now();
+function frame(now) {
+  const dt = clamp((now - last) / 1000, 0, 0.05);
+  last = now;
+  if (shot === 0) update(dt);
+  else {
+    // Screenshot scenes remain live renders, with only clock/flash advancing.
+    state.time += dt;
+    state.flash = Math.max(0, state.flash - dt);
+  }
+  if (state.mode === "menu") drawMenu();
+  else if (state.mode === "landed") drawEnd("DELIVERY COMPLETE", "Medicine delivered. The harbour lights stay on for the next courier.");
+  else if (state.mode === "crashed") drawEnd("ROUTE INTERRUPTED", state.message + ". The archipelago gives second chances.");
+  else {
+    drawWorld();
+    if (state.mode === "paused") {
+      ctx.fillStyle = "rgba(3,20,32,.42)"; ctx.fillRect(0, 0, W, H);
+      ctx.textAlign = "center"; ctx.fillStyle = "#ffffff"; ctx.font = "900 46px system-ui";
+      ctx.fillText("PAUSED", W / 2, H / 2);
+      ctx.font = "700 18px system-ui"; ctx.fillStyle = "#d9f2ff";
+      ctx.fillText("Press P to resume · R to restart", W / 2, H / 2 + 42);
+    }
+  }
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
